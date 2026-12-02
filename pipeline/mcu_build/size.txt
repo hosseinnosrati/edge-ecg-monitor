@@ -1,0 +1,13 @@
+== m0plus
+   text	   data	    bss	    dec	    hex	filename
+  21408	     88	   4136	  25632	   6420	fw.elf
+.text             11068    32780
+.rodata           10304    43860
+.data                80   119720
+.bss               4136   119800
+== m4f
+   text	   data	    bss	    dec	    hex	filename
+  15268	      8	   4136	  19412	   4bd4	fw.elf
+.text              5060    32780
+.rodata           10172    37852
+.bss               4136   113580
