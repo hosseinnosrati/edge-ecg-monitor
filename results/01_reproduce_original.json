@@ -1,0 +1,35 @@
+{
+ "total": 4225,
+ "N": 3780,
+ "V": 445,
+ "test": 1268,
+ "cm": [
+  [
+   1134,
+   0
+  ],
+  [
+   0,
+   134
+  ]
+ ],
+ "Se": 1.0,
+ "Sp": 1.0,
+ "PPV": 1.0,
+ "shipped_model_full_119_cm": [
+  [
+   1542,
+   0
+  ],
+  [
+   0,
+   444
+  ]
+ ],
+ "shipped_tree_depth_min_max_mean": [
+  1,
+  4,
+  1.36
+ ],
+ "shipped_total_nodes": 212
+}
