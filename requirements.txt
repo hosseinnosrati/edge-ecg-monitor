@@ -1,8 +1,10 @@
-numpy>=1.24.0
-scipy>=1.10.0
-matplotlib>=3.7.0
-scikit-learn>=1.3.0
-wfdb>=4.1.0
-streamlit>=1.30.0
-psutil>=5.9.0
-
+numpy
+scipy
+scikit-learn
+joblib
+wfdb
+matplotlib
+# only needed for the cycle simulation in pipeline/sim
+unicorn
+capstone
+pyelftools
