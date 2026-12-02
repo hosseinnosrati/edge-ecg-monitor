@@ -1,25 +1,22 @@
-# Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
-*$py.class
-
-# Environments
-.env
-.venv
-env/
+.venv/
 venv/
-ENV/
-
-# Data cache
-data/mitbih/*
-!data/mitbih/.gitkeep
-*.pdf
-docs/*.pdf
-
-# IDE & OS
-.vscode/
-.idea/
-.DS_Store
-Thumbs.db
-
-
+data
+cache*
+*.joblib
+*.o
+*.elf
+*.su
+*.ci
+*.f32
+*.i32
+*.bak
+pipeline/c/ecg_host
+pipeline/c/ecg_host50
+pipeline/c/ecg_host_cls
+pipeline/sim/sim_input.h
+pipeline/mcu_build/m0plus/
+pipeline/mcu_build/m4f/
+paper/
+!legacy/models/edge_classifier.joblib
