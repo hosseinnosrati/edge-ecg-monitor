@@ -1,204 +1,142 @@
-# Edge-ECG-Monitor: Real-Time Biomedical DSP and Edge AI Arrhythmia Detector
+# edge-ecg-monitor
 
-[![Python](https://img.shields.io/badge/Python-3.9%20%7C%203.10%20%7C%203.13-blue.svg)](https://www.python.org/)
-[![Firmware](https://img.shields.io/badge/Firmware-ANSI%20C99%20(Zero--Malloc)-purple.svg)](models/edge_classifier.h)
-[![Dataset](https://img.shields.io/badge/Dataset-MIT--BIH%20PhysioNet-blue.svg)](https://physionet.org/content/mitdb/)
-[![Latency](https://img.shields.io/badge/Latency-0.12%20ms%20%2F%20Beat-green.svg)]()
-[![Preprint DOI](https://img.shields.io/badge/Preprint%20DOI-10.13140%2FRG.2.2.16561.75366-0284c7.svg)](https://doi.org/10.13140/RG.2.2.16561.75366)
-[![UI](https://img.shields.io/badge/UI-Streamlit%20Dashboard-red.svg)](app.py)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+A small, fully causal ECG arrhythmia classification pipeline written in C99 for microcontroller-class
+devices, together with the Python code used to train it, evaluate it, and produce every table and figure
+of the accompanying manuscript.
 
-A real-time **Digital Signal Processing (DSP)** and **Edge AI** pipeline designed for cardiac arrhythmia detection, frequency-domain autonomic nervous system (HRV) analysis, and bare-metal embedded firmware deployment.
+The pipeline takes a raw single-lead ECG stream (360 Hz) one sample at a time and does the following:
 
-Compliant with the **AAMI/ANSI EC57** standard and evaluated on the benchmark **MIT-BIH Arrhythmia Database (PhysioNet)**.
+1. Conditioning with causal biquads: a 60 Hz notch (50 Hz for INCART) followed by a 0.5–40 Hz Butterworth band-pass.
+2. QRS detection with a causal Pan–Tompkins detector.
+3. Extraction of 34 beat features: 22 baseline morphology/interval features, 4 template-normalised features,
+   6 atrial features (P-wave and PR interval) and 2 RR-context features.
+4. Classification of each beat into the AAMI classes N, S, V or F with a 50-tree random forest (depth 4),
+   exported as constant tables (750 internal nodes, 800 leaves, 10,050 bytes).
 
----
+The C code uses no dynamic allocation. It builds for the host
+(used by the evaluation scripts) and for Cortex-M0+ (soft float) and Cortex-M4F (hard float).
 
-### 📄 Research Preprint & Citation
+> **Note on the earlier version of this repository.** The previous README reported 100 % accuracy. That figure came
+> from a random beat-level split of two records (100 and 119), so training and test beats came from the same
+> patients. It is an intra-patient result, it does not measure generalisation, and it is **superseded** by the
+> inter-patient results below. The old code is still available in the history of the `main` branch.
 
-This architecture and experimental benchmarks are formally documented in the research manuscript:
+## Evaluation protocol
 
-> **Hossein Nosrati**, *"Low-Latency Deterministic Arrhythmia Telemetry via Zero-Phase IIR Filtering and Static Decision Forests on Resource-Constrained Edge Microcontrollers,"* ResearchGate Preprint, Oct. 2026.  
-> **DOI:** [10.13140/RG.2.2.16561.75366](https://doi.org/10.13140/RG.2.2.16561.75366) &bull; **License:** [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+- **Data:** MIT-BIH Arrhythmia Database, 44 non-paced records (lead MLII). Beats are mapped to AAMI EC57
+  classes N, S, V, F. Class Q is excluded. The first and last beat of each record, and beats without a full window, are skipped.
+- **Inter-patient split (de Chazal et al.):** DS1 (22 records) for training and model selection, DS2 (22 other records) for testing.
+  No patient appears in both sets.
+- **Model selection** uses only DS1 (leave-two-records-out cross-validation, 11 folds). DS2 is evaluated once per reported configuration.
+- **Detector matching** follows EC57 with a 150 ms window. "Reference fiducials" means the classifier is
+  given the annotated R-peak positions; "end-to-end" means it uses peaks found by the causal detector, and missed beats are counted as errors.
+- **Confidence intervals** are record-level bootstrap intervals (1000 replicates).
+- **External validation:** INCART (lead II, 257 Hz, 50 Hz mains, 75 records) and the MIT-BIH Supraventricular
+  Arrhythmia Database (ECG1, 128 Hz, 78 records), resampled to 360 Hz. Nothing is tuned on these data.
 
----
+## Results (DS2, inter-patient)
 
-## Design Objectives & Biomedical Context
+| Configuration | Acc | N Se / +P | S Se / +P | V Se / +P | F Se / +P |
+|---|---|---|---|---|---|
+| Causal chain, reference fiducials | 93.1 | 96.6 / 96.4 | 24.6 / 26.7 | **93.2 / 89.4** | 24.7 / 32.5 |
+| Zero-phase chain, reference fiducials | 93.1 | 96.3 / 96.6 | 27.1 / 28.0 | 94.3 / 86.9 | 27.3 / 37.5 |
+| Causal chain, causal detector (end-to-end) | 92.5 | 96.0 / 96.4 | 22.8 / 25.4 | 93.8 / 85.6 | 26.5 / 30.9 |
 
-Continuous electrocardiogram (ECG) monitoring on wearable medical sensors requires resolving three engineering challenges:
+Ventricular beats are detected well. Supraventricular (S) and fusion (F) beats are not: sensitivity is about
+25 % for both S and F, which is typical for a small model under inter-patient evaluation.
+The causal QRS detector reaches 99.62 % sensitivity and 99.86 % positive predictivity on DS2.
 
-1. **Noise Conditioning without Morphological Distortion:** Baseline wander from patient respiration (<0.5 Hz) and electromyographic (EMG) muscle tremor (>40 Hz) severely corrupt cardiac recordings. The conditioning stage applies zero-phase IIR notch and bandpass filtering, preserving the diagnostically vital ST-segment and QRS amplitude.
-2. **Robust QRS Detection (Pan-Tompkins):** The classic Pan-Tompkins algorithm isolates steep ventricular depolarization slopes via bandpass filtering (5–15 Hz), differentiation, squaring, and moving window integration (MWI), enabling adaptive thresholding across varying patient anatomies.
-3. **On-Device Decision Making (Edge AI):** Patient privacy and battery longevity require edge classification rather than continuous cloud streaming. The decision ensemble is trained on morphological and temporal HRV features, fitting within an ultra-compact **16.3 KB C99 firmware header**.
+For comparison, the same 34-feature model evaluated with an intra-patient random beat split reaches 97.1 % accuracy at
+depth 4 and 99.3 % with unbounded depth, which shows how much of the old headline number was patient leakage.
+External results (INCART, SVDB), the 22- versus 34-feature comparison, per-class confidence intervals and the
+cross-validation grid are in the generated tables (see below) and in `results/fixed/*.json`.
 
----
+## Cycle counts and energy are estimates
 
-## Architecture
+No hardware was used for the numbers below.
 
-```mermaid
-flowchart TD
-    A["Raw ECG Signal<br/>(360 Hz / MIT-BIH)"] --> B["Stage 1: DSP Conditioning"]
-    B --> B1["IIR Notch Filter (50/60 Hz)<br/>Powerline Rejection"]
-    B1 --> B2["Butterworth Bandpass (0.5 - 40 Hz)<br/>Baseline Drift & EMG Removal"]
-    B2 --> C["Stage 2: Pan-Tompkins QRS Detector"]
-    C --> C1["Derivative Filter & Squaring"]
-    C1 --> C2["Moving Window Integration (MWI)"]
-    C2 --> C3["Adaptive Peak Thresholding"]
-    C3 --> D1["Stage 3A: HRV & Autonomic Analysis"]
-    D1 --> D11["Cubic Spline Resampling (4 Hz)"]
-    D11 --> D12["Welch Power Spectral Density (PSD)"]
-    D12 --> D13["LF/HF Sympathovagal Balance Ratio"]
-    C3 --> D2["Stage 3B: Morphological Extraction"]
-    D2 --> D21["Temporal Dynamics (RR, Pre/Post RR)"]
-    D21 --> D22["QRS Energy, Variance, Width"]
-    D22 --> E["Stage 4: Edge AI Inference"]
-    E --> F1["Python (Scikit-Learn) Inference"]
-    E --> F2["Bare-Metal ANSI C99 Firmware Header"]
-    F1 --> G{"Diagnosis"}
-    F2 --> G
-    G -->|"Class 0"| H["Normal Sinus Rhythm (N)"]
-    G -->|"Class 1"| I["Ventricular Arrhythmia / PVC (V)"]
+- **Flash/RAM and stack** come from real builds with `arm-none-eabi-gcc` 14.2 (`-O2`) and static stack analysis.
+  Cortex-M0+: about 21.5 kB flash, 4.2 kB RAM; Cortex-M4F: about 15.3 kB flash, 4.1 kB RAM.
+- **Cycle counts are simulated.** The linked firmware is executed in Unicorn and each executed instruction is costed with the
+  Arm Technical Reference Manual cycle tables (zero flash wait states, single-cycle multiplier assumed on the M0+).
+  They are cycle-approximate, not measurements. Reported load: about 9 % of a 48 MHz Cortex-M0+ and 0.3 % of a 64 MHz Cortex-M4F at 360 Hz.
+- **Energy and battery life are datasheet-based estimates** (nRF52832, MAX30003 / ADS1291, CR2032 at 225 mAh with 80 % usable
+  capacity), with a sensitivity range. They should be confirmed with measurements on real hardware.
+
+## Repository layout
+
+```
+pipeline/
+  c/               C library (ecg_pipeline.c/.h), filter coefficients, exported forest, host and MCU entry points
+  sim/             cycle-approximate simulation of the Cortex-M builds
+  mcu_build/       size and static stack analysis scripts for Cortex-M0+ / M4F
+  energy/          datasheet-based energy model
+  *.py             training, evaluation, cross-validation, external validation, tables and figures
+scripts/           shared loader/metrics code, data download, and the original-feature comparison
+results/           JSON outputs of the scripts (these are what the tables are built from)
+legacy/            the original src/ package and model, kept only so the comparison with the old features can be rerun
 ```
 
----
+## Setup
 
-## Signal Processing & Beat Detection Pipeline
-
-The complete three-stage signal conditioning and classification workflow in action:
-
-![ECG Detection Pipeline](assets/demo_ecg_detection.png)
-
-1. **Top Panel (Red):** Raw ECG signal corrupted by synthetic 60 Hz powerline hum and low-frequency baseline respiration drift.
-2. **Middle Panel (Blue):** Pan-Tompkins Moving Window Integration (MWI) envelope emphasizing high-frequency QRS energy.
-3. **Bottom Panel (Dark & Markers):** Denoised ECG signal with classified peaks. Normal beats marked in green, and dangerous Premature Ventricular Contractions (PVC) highlighted in red.
-
----
-
-## Frequency-Domain HRV & Autonomic Analysis
-
-Heart Rate Variability (HRV) spectral decomposition evaluates autonomic nervous system (ANS) tone according to the Task Force of ESC/NASPE guidelines:
-
-* **VLF (< 0.04 Hz):** Long-period thermal and vasomotor regulatory mechanisms.
-* **LF (0.04 - 0.15 Hz):** Sympathetic and baroreflex activity.
-* **HF (0.15 - 0.40 Hz):** Parasympathetic (vagal) modulation via respiratory sinus arrhythmia.
-* **LF/HF Ratio:** Fundamental clinical metric quantifying **sympathovagal balance**.
-
-Computed via **Welch's Power Spectral Density (PSD)** after 4.0 Hz cubic-spline interpolation of the non-uniform inter-beat intervals (`src/dsp/spectral.py`).
-
----
-
-## Bare-Metal Embedded C99 Firmware (`models/edge_classifier.h`)
-
-To enable deployment on microcontrollers without operating systems or Python interpreters (**ARM Cortex-M0/M3/M4/M7, STM32, ESP32, Nordic nRF52**), the model exports directly into a standalone C99 header:
-
-* **Zero Dynamic Allocation:** 100% stack/static execution (no `malloc` or memory fragmentation).
-* **Ultra-Compact Footprint:** Entire decision ensemble occupies just **16.3 KB** of flash storage.
-* **Header API:**
-```c
-#include "edge_classifier.h"
-
-// Returns 0 for Normal Beat, 1 for Ventricular Arrhythmia (PVC)
-int prediction = edge_predict_arrhythmia(raw_features);
-
-// Posterior probability estimation [0.0f, 1.0f]
-float prob = edge_predict_arrhythmia_probability(raw_features);
-```
-
----
-
-## Experimental Benchmarks
-
-Benchmarked on an **Intel Pentium Dual-Core T2330 @ 1.60 GHz**:
-
-| Metric | Measured Value | Standard / Constraint |
-| :--- | :--- | :--- |
-| **Model Size (C99 Header)** | **16.3 KB** | Fits effortlessly on microcontroller flash |
-| **Model Size (Python / Joblib)** | **38.08 KB** | Ultra-lightweight edge storage |
-| **DSP Filter Latency (60s signal)** | **1.49 ms** | Negligible CPU load |
-| **Pan-Tompkins Detection Latency** | **1.19 ms** | Real-time cardiac tracking |
-| **Feature Extraction Latency** | **1.44 ms** | Rapid temporal/morphological parsing |
-| **Inference Latency** | **3.49 ms** | Instant classification |
-| **Total Pipeline Latency (60s signal)** | **7.61 ms** | **>7,800× faster than real-time** |
-| **Average Latency per Beat** | **0.121 ms / beat** | Negligible delay for live telemetry |
-| **Peak Memory Consumption** | **173.6 MB RAM** | Low-cost microcomputer RAM budgets |
-
-### Detection Accuracy (MIT-BIH Test Split)
-
-| Class | Precision | Recall (Sensitivity) | F1-Score | Support |
-| :--- | :---: | :---: | :---: | :---: |
-| **Normal Sinus Rhythm (N)** | **1.00** | **1.00** | **1.00** | 1,134 beats |
-| **Ventricular Ectopic / PVC (V)** | **1.00** | **1.00** | **1.00** | 134 beats |
-| **Overall Accuracy / Macro Avg** | **1.00** | **1.00** | **1.00** | 1,268 beats |
-| **ROC AUC Score** | **1.0000** | — | — | — |
-
----
-
-## Getting Started
-
-### 1. Clone the Repository
 ```bash
-git clone https://github.com/hosseinnosrati/edge-ecg-monitor.git
-cd edge-ecg-monitor
-```
-
-### 2. Install Dependencies
-```bash
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+python scripts/download_data.py        # MIT-BIH, INCART and SVDB from PhysioNet into ./data
+./pipeline/build_host.sh               # host binaries used by the evaluation scripts (needs gcc)
 ```
 
-### 3. Launch Interactive Streamlit Dashboard
+The simulation additionally needs `arm-none-eabi-gcc` on the PATH. The downloads are large (INCART alone is several hundred MB).
+
+## Reproducing the paper
+
+Run the steps in this order from the repository root. Each script writes a JSON file to `results/` (or `results/fixed/`).
+
 ```bash
-streamlit run app.py
+python pipeline/cv_design_v3.py          # DS1 leave-records-out cross-validation       -> results/fixed/cv_design_v3.json
+python pipeline/evaluate_v3.py           # DS1 -> DS2 evaluation, forest export          -> results/fixed/evaluation_v3.json
+python pipeline/compare_and_ci.py        # 22 vs 34 features, bootstrap CIs              -> results/fixed/compare_and_ci.json
+python pipeline/external_validation.py   # INCART and SVDB                               -> results/fixed/external_validation.json
+python pipeline/st_distortion.py         # ST distortion, 0.5 Hz high-pass               -> results/fixed/st_distortion.json
+python pipeline/st_distortion_005.py     # ST distortion, 0.05 Hz high-pass              -> results/fixed/st_distortion_005Hz.json
+(cd pipeline/mcu_build && ./build.sh > size.txt && python stack.py)   # flash/RAM and worst-case stack
+python pipeline/sim/build_and_sim.py     # cycle-approximate simulation                  -> results/fixed/cycle_sim.json
+python pipeline/energy/energy_model_v2.py                                    # -> results/fixed/energy_model_v2.json
+python pipeline/make_tables.py           # LaTeX tables                                  -> paper/tables/
+python pipeline/make_figures.py          # figures 2-4                                   -> paper/figures/
+python pipeline/make_figures_results.py  # figures 5-7                                   -> paper/figures/
 ```
 
-### 4. Run CLI Demo & Benchmarks
-```bash
-python run_demo.py
-python benchmark.py
-```
+The committed JSON files in `results/` are the outputs of exactly these scripts, so `make_tables.py` and the figure scripts
+can be run directly without redoing the training (figures 5–7 need the model written by `evaluate_v3.py`).
 
-### 5. Export Embedded C Header
-```bash
-python -m src.models.c_export
-```
+Where each table of the manuscript comes from:
 
----
+| Table (file in `paper/tables/`) | Content | Source |
+|---|---|---|
+| `tab_dataset` | Beats per class | `evaluate_v3.py` |
+| `tab_detection`, `tab_ext_detection` | QRS detection, MIT-BIH and external | `evaluate_v3.py`, `external_validation.py` |
+| `tab_main` | DS2 classification, three configurations | `evaluate_v3.py` |
+| `tab_ci` | Bootstrap CIs on DS2 | `evaluate_v3.py` |
+| `tab_before_after` | 22 vs 34 features | `compare_and_ci.py` |
+| `tab_external`, `tab_ext_ci` | INCART / SVDB results and CIs | `external_validation.py`, `compare_and_ci.py` |
+| `tab_binary`, `tab_original_features` | Earlier 8-feature evaluation, binary N vs V, filter variants | `scripts/01_reproduce_original.py`, `scripts/02_evaluate.py` |
+| `tab_leakage` | Intra- vs inter-patient protocol | `evaluate_v3.py` |
+| `tab_st` | ST-level distortion of causal filtering | `st_distortion.py`, `st_distortion_005.py` |
+| `tab_resources` | Flash, RAM, stack, simulated cycles | `mcu_build/`, `sim/build_and_sim.py` |
+| `tab_energy` | Energy and battery-life estimate | `energy/energy_model_v2.py` |
+| `tab_cv` | Cross-validation grid on DS1 | `cv_design_v3.py` |
 
-## Repository Structure
+`scripts/01_reproduce_original.py` and `scripts/02_evaluate.py` rerun the original eight-feature model and its variants
+using the code in `legacy/`; they are only needed for the comparison tables.
 
-```
-edge-ecg-monitor/
-├── .gitignore
-├── LICENSE
-├── README.md               # Project documentation & benchmark showcase
-├── requirements.txt        # Minimal dependencies
-├── app.py                  # Interactive Streamlit Web Application
-├── benchmark.py            # Latency, memory, and throughput profiling suite
-├── run_demo.py             # Visual signal processing & arrhythmia detector demo
-├── assets/
-│   └── demo_ecg_detection.png
-├── data/
-│   └── mitbih/             # Downloaded PhysioNet standard records
-├── models/
-│   ├── edge_classifier.joblib  # Python pretrained model (38 KB)
-│   └── edge_classifier.h       # Standalone ANSI C99 firmware header (16 KB)
-├── src/
-│   ├── data_loader.py      # Automated PhysioNet MIT-BIH loader
-│   ├── dsp/
-│   │   ├── filters.py      # IIR Notch (50/60Hz) & Butterworth Bandpass
-│   │   ├── pan_tompkins.py # Real-time Pan-Tompkins QRS detector
-│   │   └── spectral.py     # Frequency-domain Welch PSD & LF/HF ratio
-│   ├── features/
-│   │   └── hrv.py          # Temporal (HRV) and morphological extraction
-│   └── models/
-│       ├── classifier.py   # Edge classifier wrapper
-│       ├── train.py        # Model training and validation pipeline
-│       └── c_export.py     # C99 code generator for microcontrollers
-└── tests/
-    └── test_dsp.py         # Unit tests for DSP filters and peak detection
-```
+## Limitations
 
----
+- S and F sensitivity is low under inter-patient evaluation. The model is a small forest meant to fit in a few kilobytes.
+- Results are for single-lead data (MLII, lead II or ECG1) at 360 Hz after resampling; other leads or sensors were not tested.
+- Cycle counts and energy are simulated and estimated, not measured.
+- This is research code and is not a medical device.
 
 ## License
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+
+MIT, see `LICENSE`.
